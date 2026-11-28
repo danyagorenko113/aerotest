@@ -1,166 +1,141 @@
-"use strict";
-
+'use strict';
 const $ = id => document.getElementById(id);
-const months = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
-  "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
-const shortMonths = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
-const count = new Intl.NumberFormat("ru");
-const decimal = new Intl.NumberFormat("ru", { maximumFractionDigits: 1 });
-const compact = new Intl.NumberFormat("ru", { notation: "compact", maximumFractionDigits: 1 });
-const svgNS = "http://www.w3.org/2000/svg";
-let ranking = [];
-let series = [];
-let expanded = false;
-let requestNumber = 0;
-
-function text(id, value) { $(id).textContent = value; }
-
-function element(name, attributes, content) {
-  const node = document.createElementNS(svgNS, name);
-  Object.entries(attributes).forEach(([key, value]) => node.setAttribute(key, value));
-  if (content !== undefined) node.textContent = content;
-  return node;
+const months = 'янв фев мар апр май июн июл авг сен окт ноя дек'.split(' ');
+const colors = ['#3158c8','#087e77'];
+const num = new Intl.NumberFormat('ru', {maximumFractionDigits:1});
+let catalogue = {}, data, requestId = 0, expanded = false;
+const years = () => [+$('base').value,+$('target').value];
+const period = (s,e) => s===1 && e===12 ? 'Полный год' : s===e ? months[s-1] : months[s-1]+' – '+months[e-1];
+const label = mode => mode==='months' ? 'По месяцам' : period(...mode.split('-').map(Number));
+const approx = p => p.precision !== 'чел.';
+const fmt = p => (p.precision.includes('более')?'более ':approx(p)?'≈ ':'')+num.format(p.value);
+const signed = n => (n>0?'+':'')+num.format(n);
+function change(row, percent) {
+  const n = percent ? row.pct : row.diff;
+  if(n===null) return '—';
+  return (row.totals.some(approx)?'≈ ':'')+signed(n)+(percent?'%':' пасс.');
 }
-
-function renderChart() {
-  if (!series.length) return;
-  const width = $("chart").clientWidth || 360;
-  const height = 238;
-  const left = 65;
-  const right = width - 16;
-  const top = 14;
-  const bottom = height - 32;
-  const maximum = Math.max(1, ...series.map(point => point.passengers));
-  const magnitude = 10 ** Math.floor(Math.log10(maximum / 4));
-  const step = [1, 2, 2.5, 5, 10].map(n => n * magnitude).find(n => n * 4 >= maximum);
-  const x = index => series.length === 1 ? (left + right) / 2 :
-    left + index * (right - left) / (series.length - 1);
-  const y = value => bottom - value * (bottom - top) / (step * 4);
-  const svg = element("svg", { viewBox: `0 0 ${width} ${height}`, "aria-label": "Помесячная динамика" });
-  for (let tick = 0; tick <= 4; tick++) {
-    const value = tick * step;
-    const py = y(value);
-    svg.append(element("line", { x1: left, x2: right, y1: py, y2: py, stroke: "#e1e9f6" }),
-      element("text", { x: left - 9, y: py + 4, "text-anchor": "end", fill: "#526581", "font-size": 11 }, compact.format(value)));
+function options(id, values, selected, names=String) {
+  $(id).replaceChildren(...values.map(v=>new Option(names(v),v)));
+  if(values.map(String).includes(String(selected))) $(id).value=selected;
+}
+function monthList(ms){
+  if(!ms.length) return 'нет';
+  return ms.length>1 && ms.at(-1)-ms[0]+1===ms.length ? period(ms[0],ms.at(-1)) : ms.map(m=>months[m-1]).join(', ');
+}
+function setYears(){
+  const available=catalogue[$('airport').value];
+  const choices=available.length>1?available:[...new Set(Object.values(catalogue).flat())].sort();
+  options('base',choices,available.at(-2)??available[0]);
+  options('target',choices,available.length>1?available.at(-1):choices.find(y=>y!==available[0]));
+}
+function svg(tag, attrs, content) {
+  const n=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [k,v] of Object.entries(attrs)) n.setAttribute(k,v);
+  if(content!==undefined)n.textContent=content;
+  return n;
+}
+function chart(){
+  if(!data?.selected)return;
+  const box=$('chart');box.replaceChildren();
+  $('chartDetail').textContent='';
+  if(data.mode!=='months'){
+    const max=Math.max(1,...data.selected.totals.map(p=>p.value));
+    data.selected.totals.forEach((p,i)=>{
+      const line=document.createElement('div'),bar=document.createElement('i'),year=document.createElement('b');
+      line.className='singlebar'; year.textContent=years()[i];bar.style.background=colors[i];bar.style.width=p.value/max*100+'%';
+      line.append(year,bar);box.append(line);
+    });return;
   }
-  const points = series.map((point, i) => `${x(i)},${y(point.passengers)}`).join(" ");
-  if (series.length > 1) {
-    svg.append(element("polygon", { points: `${left},${bottom} ${points} ${right},${bottom}`, fill: "#e7eeff" }),
-      element("polyline", { points, fill: "none", stroke: "#3158d6", "stroke-width": 3,
-        "stroke-linejoin": "round" }));
+  const w=Math.max(275,box.clientWidth),h=210,left=48,right=w-16,bottom=180;
+  const plot=svg('svg',{viewBox:'0 0 '+w+' '+h,role:'group','aria-label':'Пассажиры по сопоставимым месяцам'});
+  const max=Math.max(1,...data.points.flat().map(p=>p.value));
+  const x=m=>left+(right-left)*(m-1)/11,y=v=>bottom-(bottom-15)*v/max;
+  for(let i=0;i<=4;i++){
+    const v=max*i/4,py=y(v);
+    plot.append(svg('line',{x1:left,x2:right,y1:py,y2:py,stroke:'#dde6f1'}),svg('text',{x:left-5,y:py+4,'text-anchor':'end','font-size':11,fill:'#53657d'},new Intl.NumberFormat('ru',{notation:'compact',maximumFractionDigits:1}).format(v)));
   }
-  const labelInterval = Math.max(1, Math.ceil(series.length * 34 / Math.max(1, right - left)));
-  series.forEach((point, i) => {
-    if (i % labelInterval === 0 || i === series.length - 1 && (i % labelInterval) > 1) {
-      svg.append(element("text", { x: x(i), y: height - 10, "text-anchor": "middle", fill: "#526581", "font-size": 11 },
-        shortMonths[point.month - 1]));
+  months.forEach((m,i)=>{if(w>450||i%2===0)plot.append(svg('text',{x:x(i+1),y:202,'text-anchor':'middle','font-size':12,fill:'#53657d'},m));});
+  data.points.forEach((rows,i)=>{
+    let prev=null;
+    for(const p of rows){
+      if(prev && prev.start===p.start-1)plot.append(svg('line',{x1:x(prev.start),y1:y(prev.value),x2:x(p.start),y2:y(p.value),stroke:colors[i],'stroke-width':2.6}));
+      const tip=months[p.start-1]+' '+p.year+' · '+fmt(p)+' пасс.';
+      const dot=svg('circle',{cx:x(p.start),cy:y(p.value),r:4,fill:colors[i],stroke:'white',tabindex:0,class:'chart-point','aria-label':tip});
+      dot.append(svg('title',{},tip));for(const ev of ['focus','click','pointerenter'])dot.addEventListener(ev,()=>{$('chartDetail').textContent=tip;});
+      plot.append(dot);prev=p;
     }
-    const detail = `${months[point.month - 1]} · ${count.format(point.passengers)} пассажиров`;
-    const marker = element("circle", { cx: x(i), cy: y(point.passengers), r: 6, fill: "#3158d6",
-      stroke: "#fff", "stroke-width": 2, tabindex: 0, class: "chart-point", "aria-label": detail });
-    marker.append(element("title", {}, detail));
-    ["focus", "pointerenter", "click"].forEach(event => marker.addEventListener(event, () => text("chartDetail", detail)));
-    svg.append(marker);
-  });
-  $("chart").replaceChildren(svg);
+  });box.append(plot);
 }
-
-function renderRanking() {
-  const query = $("search").value.trim().toLocaleLowerCase("ru");
-  const matching = ranking.map((row, i) => ({ ...row, rank: i + 1 }))
-    .filter(row => row.name.toLocaleLowerCase("ru").includes(query));
-  const total = ranking.reduce((sum, row) => sum + row.passengers, 0);
-  $("rows").replaceChildren();
-  if (!matching.length) {
-    const cell = $("rows").insertRow().insertCell();
-    cell.colSpan = 4;
-    cell.textContent = "Аэропорты не найдены";
+function ranking(){
+  const list=data.ranking.filter(r=>r.name.toLowerCase().includes($('search').value.toLowerCase().trim()));
+  $('rows').replaceChildren();
+  for(const r of expanded?list:list.slice(0,10)){
+    const row=$('rows').insertRow(), button=document.createElement('button');button.className='airport-link';button.textContent=r.name;
+    button.onclick=()=>{$('airport').value=r.name;setYearsForRanking();};row.insertCell().append(button);
+    for(const v of [...r.totals.map(fmt),change(r,true)])row.insertCell().textContent=v;
   }
-  (expanded ? matching : matching.slice(0, 10)).forEach(airport => {
-    const row = $("rows").insertRow();
-    row.insertCell().textContent = airport.rank;
-    const link = document.createElement("button");
-    link.type = "button";
-    link.className = "airport-link";
-    link.textContent = airport.name;
-    link.addEventListener("click", () => {
-      $("airport").value = airport.id;
-      refresh();
-      $("airport").focus();
-    });
-    row.insertCell().append(link);
-    row.insertCell().textContent = count.format(airport.passengers);
-    row.insertCell().textContent = total ? `${decimal.format(100 * airport.passengers / total)}%` : "—";
-  });
-  $("more").hidden = matching.length <= 10;
-  text("more", expanded ? "Свернуть рейтинг" : "Показать весь рейтинг");
+  if(!list.length){const cell=$('rows').insertRow().insertCell();cell.colSpan=4;cell.textContent='Совпадений нет';}
+  $('more').hidden=list.length<=10;$('more').textContent=expanded?'Свернуть':'Показать все';
 }
-
-async function refresh() {
-  const current = ++requestNumber;
-  const params = new URLSearchParams(new FormData($("filters")));
-  text("status", "");
-  try {
-    const response = await fetch(`/api/report?${params}`);
-    const data = await response.json();
-    if (current !== requestNumber) return;
-    if (!response.ok) throw new Error(data.error);
-    $("airport").replaceChildren(new Option("Все аэропорты выборки", "0"),
-      ...data.airports.map(airport => new Option(airport.name, airport.id)));
-    $("airport").value = params.get("airport");
-    const selected = $("airport").selectedOptions[0];
-    $("download").href = `/api/export?${params}`;
-    text("total", count.format(data.total));
-    text("scope", selected.value === "0" ? `${data.airports.length} отчётных строк в выборке` : selected.text);
-    text("peak", months[data.peak.month - 1]);
-    text("peakValue", `${count.format(data.peak.passengers)} пассажиров`);
-    text("change", data.change === null ? "—" : `${data.change > 0 ? "+" : ""}${decimal.format(data.change)}%`);
-    text("period", `${shortMonths[Number(params.get("start")) - 1]} – ${shortMonths[Number(params.get("end")) - 1]} ${params.get("year")}`);
-    text("chartDetail", "");
-    ranking = data.ranking;
-    series = data.series;
-    renderChart();
-    renderRanking();
-  } catch (error) {
-    if (current === requestNumber) text("status", error.message || "Не удалось загрузить данные");
-  }
+function setYearsForRanking(){
+  const [a,b]=years(),mode=data.mode;setYears();$('base').value=a;$('target').value=b;refresh(mode);
 }
-
-async function initialize() {
-  for (const id of ["start", "end"]) {
-    $(id).replaceChildren(...months.map((month, i) => new Option(month, i + 1)));
-  }
-  $("end").value = "12";
-  try {
-    const response = await fetch("/api/years");
-    if (!response.ok) throw new Error("Ошибка загрузки списка годов");
-    const { years } = await response.json();
-    $("year").replaceChildren(...years.map(year => new Option(year, year)));
-  } catch (error) {
-    text("status", error.message);
-  }
-  $("filters").addEventListener("submit", event => event.preventDefault());
-  $("filters").addEventListener("change", event => {
-    if (event.target.id === "year") $("airport").value = "0";
-    if (Number($("start").value) > Number($("end").value)) {
-      if (event.target.id === "start") $("end").value = $("start").value;
-      else $("start").value = $("end").value;
-    }
-    refresh();
-  });
-  $("reset").addEventListener("click", () => {
-    $("airport").value = "0";
-    $("year").selectedIndex = 0;
-    $("start").value = "1";
-    $("end").value = "12";
-    $("search").value = "";
-    expanded = false;
-    refresh();
-  });
-  $("search").addEventListener("input", renderRanking);
-  $("more").addEventListener("click", () => { expanded = !expanded; renderRanking(); });
-  new ResizeObserver(renderChart).observe($("chart"));
-  refresh();
+function entry(parent, description, url){
+  const p=document.createElement('p');p.className='entry';p.textContent=description;
+  if(url && /^https?:\/\//.test(url)){const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=new URL(url).hostname;p.append(a);}
+  $(parent).append(p);
 }
-
-initialize();
+function render(){
+  const ys=years(), selected=data.selected;
+  $('results').hidden=!selected;$('download').disabled=!selected;
+  options('mode',data.options,data.mode,label);$('mode').disabled=!data.mode;
+  $('coverage').textContent=ys.map((y,i)=>y+' · отдельные месяцы: '+monthList(data.coverage[i])).join(' | ');
+  $('sources').replaceChildren();$('extra').replaceChildren();
+  for(const r of data.alternatives)entry('extra',r.year+' · '+period(+r.month_start,+r.month_end)+' · '+fmt({value:+r.passengers,precision:r.precision})+' · Альтернативная публикация. '+r.note,r.source_url);
+  for(const r of data.milestones)entry('extra',r.airport+' · '+r.publication_date+' · С начала года достигнута отметка '+num.format(r.passengers_threshold)+' пасс.',r.source_url);
+  $('notes').hidden=!$('extra').childElementCount;
+  if(!selected){$('status').textContent='У выбранных лет нет общего опубликованного периода. Выберите другую пару лет или аэропорт.';$('sources').textContent='Нет сопоставленных наблюдений.';return;}
+  $('status').textContent='';
+  const caption=data.mode==='months'?monthList(data.months):label(data.mode);
+  document.querySelectorAll('.period').forEach(el=>el.textContent=caption);
+  $('legend').replaceChildren();
+  ys.forEach((y,i)=>{
+    $('label'+i).textContent='Пассажиры · '+y;$('rank'+i).textContent=y;$('value'+i).textContent=fmt(selected.totals[i]);
+    const key=document.createElement('span');key.className='key';key.style.setProperty('--series',colors[i]);key.textContent=y;$('legend').append(key);
+  });
+  $('percent').textContent=change(selected,true);$('diff').textContent=selected.diff===null?'Источник указывает нижнюю границу':change(selected,false)+(selected.pct===null?' · нулевая база':'');
+  $('chartTitle').textContent=$('airport').value;$('scope').textContent=data.mode==='months'?'Сопоставлено месяцев: '+data.months.length+' из 12':'Пассажиры за период · '+caption;
+  $('basis').textContent='Расчёт карточек: '+data.basis.toLowerCase()+' · '+caption;
+  $('rankScope').textContent=caption+' · аэропортов с данными за оба года: '+data.ranking.length;
+  const observations=new Map();
+  for(const p of [...selected.totals,...data.points.flat()])if(p.year)observations.set([p.year,p.start,p.end].join('/'),p);
+  for(const p of observations.values())entry('sources',p.year+' · '+period(p.start,p.end)+' · '+fmt(p)+' пасс. '+(p.note||''),p.url);
+  chart();ranking();
+}
+async function refresh(mode=''){
+  const id=++requestId,[base,target]=years();$('results').hidden=true;$('download').disabled=true;$('status').textContent='Загрузка…';
+  data=null;$('sources').replaceChildren();$('extra').replaceChildren();$('coverage').textContent='';$('notes').hidden=true;
+  try{
+    const res=await fetch('/api/compare?'+new URLSearchParams({airport:$('airport').value,base,target,mode}));
+    const json=await res.json();if(id!==requestId)return;if(!res.ok)throw Error(json.error);data=json;expanded=false;render();
+  }catch(e){if(id===requestId)$('status').textContent=e.message;}
+}
+function download(){
+  const rows=[['Аэропорт','Год','С месяца','По месяц','Пассажиры','Точность','Источник','Показатель']];
+  data.points.flat().forEach(p=>rows.push([$('airport').value,p.year,p.start,p.end,p.value,p.precision,p.url,'График']));
+  data.selected.totals.forEach((p,i)=>rows.push([$('airport').value,years()[i],p.start??monthList(data.months),p.end??'',p.value,p.precision,p.url??'',data.basis]));
+  const csv=rows.map(r=>r.map(s=>'"'+String(s).replace(/^[=+@-]/,"'$&").replaceAll('"','""')+'"').join(';')).join('\r\n');
+  const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='aeropotok-'+years().join('-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function reset(){
+  $('airport').value=Object.keys(catalogue).find(k=>k.startsWith('Владивосток'))??Object.keys(catalogue)[0];$('search').value='';setYears();refresh();
+}
+async function init(){
+  try{const res=await fetch('/api/catalogue');if(!res.ok)throw Error('Ошибка загрузки справочника');catalogue=await res.json();options('airport',Object.keys(catalogue));reset();}catch(e){$('status').textContent=e.message;return;}
+  $('airport').onchange=()=>{setYears();refresh();};
+  for(const id of ['base','target'])$(id).onchange=()=>{if(years()[0]===years()[1]){const other=$(id==='base'?'target':'base');other.value=[...other.options].find(o=>o.value!==$(id).value).value;}refresh();};
+  $('mode').onchange=()=>refresh($('mode').value);$('reset').onclick=reset;$('search').oninput=()=>{if(data?.selected)ranking();};$('more').onclick=()=>{expanded=!expanded;ranking();};$('download').onclick=download;
+  new ResizeObserver(()=>{if(data?.selected)chart();}).observe($('chart').parentElement);
+}
+init();

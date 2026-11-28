@@ -54,3 +54,30 @@ with tempfile.TemporaryDirectory() as folder:
     assert report('?year=2021')['total']==116058457
     server.shutdown()
 print('Все проверки HTTP, SQLite, фильтров, экспорта и импорта пройдены.')
+
+from analytics import compare, delta
+from importer import initialize, import_records
+
+with tempfile.TemporaryDirectory() as folder, sqlite3.connect(':memory:') as db:
+    observations = app.ROOT / 'data' / 'traffic.csv'
+    initialize(db, observations)
+    name = 'Владивосток (Кневичи)'
+    result = compare(db, name, [2025, 2026], 'months')
+    assert len(result['months']) == 10
+    assert result['selected']['diff'] == 268000 and round(result['selected']['pct'], 1) == 9.6
+    jan = compare(db, name, [2025, 2026], '1-1')['selected']
+    assert jan['diff'] is None and jan['pct'] is None
+    assert delta({'value':0,'precision':'чел.'}, {'value':5,'precision':'чел.'}) == (5,None)
+    assert compare(db, 'Москва (Домодедово)', [2025,2026], '1-9')['selected']['diff'] == -1700000
+    missing = compare(db, 'Улан-Удэ (Байкал)', [2025,2026], '')
+    assert not missing['options'] and missing['selected'] is None
+    assert 'без изменений 3142' in import_records(db, observations)
+    bad = Path(folder) / 'bad.csv'
+    bad.write_text(observations.read_text(encoding='utf-8-sig')+'Некорректная строка\n',encoding='utf-8')
+    try:
+        import_records(db, bad)
+    except ValueError:
+        assert db.execute('SELECT COUNT(*) FROM observation').fetchone()[0] == 3142
+    else:
+        raise AssertionError('Повреждённый CSV принят')
+print('Проверки межгодового сравнения и нового импорта пройдены.')

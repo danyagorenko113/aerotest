@@ -1,19 +1,9 @@
-<!doctype html>
-<html lang="ru">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Аэропоток · аналитика аэропортов</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
-<body>
-<header class="top"><div class="wrap nav"><a href="#" class="brand"><span aria-hidden="true">✈</span> Аэропоток</a><nav aria-label="Разделы"><a href="#overview">Обзор</a><a href="#rating">Рейтинг</a><a href="#method">О данных</a></nav></div></header>
-<main class="wrap" id="overview">
-<div class="intro"><div><h1>Пассажиропоток аэропортов России</h1><p>Динамика и рейтинг по опубликованным данным Росавиации</p></div><a id="download" class="download" href="/api/export">↓ Скачать CSV</a></div>
-<form id="filters" class="panel filters"><label class="airport">Аэропорт<select id="airport" name="airport"><option value="0">Все аэропорты выборки</option></select></label><label>Год<select id="year" name="year"><option>2020</option></select></label><label>С месяца<select id="start" name="start"></select></label><label>По месяц<select id="end" name="end"></select></label><button type="button" id="reset">Сбросить</button></form>
-<p id="status" role="status"></p>
-<section class="metrics" aria-label="Показатели">
-<div class="panel metric"><p>Обслужено пассажиров</p><strong id="total">—</strong><small id="scope"></small></div>
-<div class="panel metric"><p>Пиковый месяц</p><strong id="peak">—</strong><small id="peakValue"></small></div>
-<div class="panel metric"><p>Изменение за период</p><strong id="change">—</strong><small>Последний месяц к первому</small></div>
-</section>
-<section class="panel trend"><div class="section-head"><div><h2>Динамика пассажиропотока</h2><p>По месяцам, пассажиров</p></div><span id="period"></span></div><div id="chart"></div><p id="chartDetail" aria-live="polite"></p></section>
-<section class="panel rating" id="rating"><div class="section-head"><div><h2>Рейтинг аэропортов</h2><p>По всем аэропортам выборки за выбранный период</p></div><label class="search"><span>Поиск по названию</span><input id="search" type="search" placeholder="Например, Казань"></label></div><div class="scroll"><table><thead><tr><th scope="col">Место</th><th scope="col">Аэропорт</th><th scope="col">Пассажиры</th><th scope="col">Доля выборки</th></tr></thead><tbody id="rows"></tbody></table></div><button type="button" id="more">Показать весь рейтинг</button></section>
-<section class="panel method" id="method"><h2>О данных</h2><p>В поставке используется таблица Росавиации «Объемы перевозок через аэропорты России» за январь–декабрь 2020 года. Учтены прибывшие и отправленные пассажиры на внутренних и международных линиях. Показатели описывают обслуживание в аэропортах, поэтому один человек может быть учтён несколько раз.</p><p>В выборку вошли аэропорты с опубликованными числами за все 12 месяцев. Суммы и доли рассчитаны внутри выборки. Общероссийские итоги источника в расчёт не входят.</p><a href="https://old.favt.gov.ru/public/materials/4/6/9/9/6/46996c9585bad35cc19cbfecf0d48433.pdf">Открыть публикацию Росавиации ↗</a></section>
-</main>
-</body></html>
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Аэропоток · сравнение аэропортов</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<body><header class="top"><div class="wrap nav"><a class="brand" href="#overview">✈ Аэропоток</a><nav><a href="#rating">Рейтинг</a><a href="#method">Источники</a></nav></div></header>
+<main class="wrap" id="overview"><div class="intro"><div><h1>Пассажиропоток аэропортов</h1><p>Сравнение по открытым данным за 2020–2026 годы</p></div><button id="download" class="download" disabled>Скачать CSV</button></div>
+<div class="panel filters"><label class="airport">Аэропорт<select id="airport"></select></label><label>Базовый год<select id="base"></select></label><label>Сравниваемый год<select id="target"></select></label><label>Период<select id="mode"></select></label><button id="reset">Сбросить</button></div>
+<p id="status" role="status"></p><div id="results" hidden>
+<section class="metrics"><div class="panel metric"><p id="label0"></p><strong id="value0"></strong><small class="period"></small></div><div class="panel metric"><p id="label1"></p><strong id="value1"></strong><small class="period"></small></div><div class="panel metric"><p>Межгодовое изменение</p><strong id="percent"></strong><small id="diff"></small></div></section>
+<section class="panel trend"><div class="section-head"><div><h2 id="chartTitle"></h2><p id="scope"></p></div><div id="legend"></div></div><div id="chart"></div><p id="chartDetail" aria-live="polite"></p><p id="basis"></p></section>
+<section class="panel rating" id="rating"><div class="section-head"><div><h2>Сравнение аэропортов</h2><p id="rankScope"></p></div><label class="search">Найти аэропорт<input id="search" type="search" placeholder="Название"></label></div><div class="scroll"><table><thead><tr><th>Аэропорт</th><th id="rank0"></th><th id="rank1"></th><th>Изменение</th></tr></thead><tbody id="rows"></tbody></table></div><button id="more">Показать все</button></section></div>
+<section class="panel method" id="method"><h2>Данные и источники</h2><p id="coverage"></p><p>Показатель учитывает пассажиров, обслуженных аэропортом. Охват зависит от доступных публикаций за выбранный период.</p><details><summary>Значения и публикации</summary><div id="sources"></div></details><details id="notes"><summary>Расхождения источников и датированные сообщения</summary><div id="extra"></div></details></section></main></body></html>

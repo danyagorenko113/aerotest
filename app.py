@@ -1,4 +1,6 @@
 """Local passenger traffic dashboard, Python 3.10+."""
+from analytics import compare, catalogue
+from importer import initialize, import_records
 import argparse
 import csv
 import io
@@ -45,6 +47,11 @@ def load_database(source, destination, year):
             airport_id = db.execute("SELECT id FROM airport WHERE name = ?", (name,)).fetchone()[0]
             db.executemany("INSERT INTO traffic VALUES (?, ?, ?, ?)",
                            [(airport_id, year, month, count) for month, count in enumerate(values, 1)])
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='observation'").fetchone():
+            for name, values in rows:
+                for start, end, value in [(m,m,v) for m,v in enumerate(values,1)] + [(1,12,sum(values))]:
+                    db.execute("INSERT OR REPLACE INTO observation VALUES (?,?,?,?,?,?,?,?)",
+                               (name,year,start,end,value,"чел.","","Пользовательский CSV"))
         db.execute("DELETE FROM airport WHERE NOT EXISTS (SELECT 1 FROM traffic WHERE airport_id = airport.id)")
 
 
@@ -105,11 +112,25 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path not in {"/api/report", "/api/export", "/api/years"}:
+        if url.path not in {"/api/report", "/api/export", "/api/years", "/api/catalogue", "/api/compare"}:
             return super().do_GET()
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN")
+                args = parse_qs(url.query)
+                if url.path == "/api/catalogue":
+                    return self.send_json(200, catalogue(db))
+                if url.path == "/api/compare":
+                    years = [int(args[k][0]) for k in ("base","target") if k in args]
+                    if len(years) != 2:
+                        raise ValueError("Укажите два года")
+                    result = compare(db, args.get("airport", [""])[0], years, args.get("mode", [""])[0])
+                    for key, filename in (("alternatives","source_comparison.csv"), ("milestones","dated_milestones.csv")):
+                        with (ROOT / "data" / filename).open(encoding="utf-8-sig", newline="") as stream:
+                            result[key] = [r for r in csv.DictReader(stream, delimiter=";")
+                                           if key == "milestones" or (r["airport"] == args["airport"][0]
+                                           and int(r["year"]) in years)]
+                    return self.send_json(200, result)
                 if url.path == "/api/years":
                     years = [year for (year,) in db.execute("SELECT DISTINCT year FROM traffic ORDER BY year DESC")]
                     return self.send_json(HTTPStatus.OK, {"years": years})
@@ -135,7 +156,16 @@ def main():
         parser.error("Год должен быть в диапазоне 1900–2100")
     if not DashboardHandler.database.exists():
         load_database(ROOT / "data" / "rosaviatsiya_2020.csv", DashboardHandler.database, 2020)
+    with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
+        initialize(db, ROOT / "data" / "traffic.csv")
     if args.import_csv:
+        with args.import_csv.open(encoding="utf-8-sig") as stream:
+            modern = "month_start" in stream.readline().split(";")
+        if modern:
+            with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                print(import_records(db, args.import_csv))
+            return
         load_database(args.import_csv, DashboardHandler.database, args.year)
         print("Импорт завершён.")
         return
