@@ -7,13 +7,19 @@ let atlas;
 function select(id, entries){
   el(id).replaceChildren(...entries.map(([value,label])=>new Option(label,value)));
 }
+function valueLabel(row){
+  if(row.value===null)return 'Нет данных';
+  const prefix=row.precision.includes('более')?'более ':row.precision!=='чел.'?'≈ ':'';
+  return prefix+format.format(row.value);
+}
 function resetLayer(){
   const flights=el('layer').value==='flights';
   const years=flights?[...new Set(atlas.flights.map(r=>r.year))]:atlas.years;
   select('year',years.map(y=>[y,y]).reverse());
+  el('year').disabled=!years.length;
   const periods=[[0,'Весь год']];
   if(!flights)months.forEach((name,i)=>periods.push([i+1,name]));
-  select('periodSelect',periods);render();
+  select('periodSelect',periods);el('periodSelect').disabled=!years.length;render();
 }
 function drawPin(row,max,show){
   const point=document.createElementNS(ns,'circle');
@@ -34,22 +40,35 @@ function render(){
   const rows=atlas.airports.map(a=>{
     if(flights){
       const r=atlas.flights.find(f=>f.code===a.code&&f.year===year);
-      return {...a,value:r?+r.departures:null,url:r?.source_url};
+      return {...a,value:r?+r.departures:null,precision:'чел.',urls:r?[r.source_url]:[]};
     }
-    const values=atlas.monthly[a.name][year];
-    return {...a,value:month?values[month]:Object.values(values).reduce((s,v)=>s+v,0),url:atlas.sources[a.name][year][month||1]};
+    const values=atlas.monthly[a.name]?.[year];
+    const points=values?(month?[values[month]]:Object.values(values)):[];
+    const precision=points.some(p=>p.precision.includes('более'))?'более':
+      points.some(p=>p.precision!=='чел.')?'округлено':'чел.';
+    return {...a,value:points.length?points.reduce((sum,p)=>sum+p.value,0):null,precision,
+      urls:[...new Set(points.map(p=>p.url).filter(Boolean))]};
   }).sort((a,b)=>(b.value??-1)-(a.value??-1));
-  const max=rows[0].value??0;
-  el('unit').textContent=unit;el('heading').textContent=(flights?'Самолётовылеты':'Пассажиропоток')+' · '+(month?months[month-1]+' ':'')+year;
-  el('scope').textContent='Данные опубликованы для '+rows.filter(r=>r.value!==null).length+' из '+rows.length+' аэропортов'+(flights?' · вылеты за весь год':'');
+  const max=Math.max(0,...rows.map(r=>r.value??0));
+  el('unit').textContent=unit;el('heading').textContent=(flights?'Самолётовылеты':'Пассажиропоток')+' · '+(year?(month?months[month-1]+' ':'')+year:'нет полного периода');
+  el('scope').textContent=year?'Данные опубликованы для '+rows.filter(r=>r.value!==null).length+' из '+rows.length+' аэропортов'+(flights?' · вылеты за весь год':month?'':' · сумма 12 месяцев'):
+    'Нет полного года для выбранного слоя. Выберите другой показатель или дополните набор данных.';
   el('pins').replaceChildren();el('mapRows').replaceChildren();el('readout').textContent='Выберите точку на карте или название в таблице.';
   rows.forEach(r=>{
-    const show=r.value===null?'Нет данных':format.format(r.value)+' · '+unit.toLowerCase();
+    const show=r.value===null?'Нет данных':valueLabel(r)+' · '+unit.toLowerCase();
     drawPin(r,max,show);
     const tr=el('mapRows').insertRow(),button=document.createElement('button');
     button.className='airport-link';button.textContent=r.name;button.onclick=()=>{el('readout').textContent=r.name+' · '+show;el('geo').scrollIntoView({block:'center'});};
-    tr.insertCell().append(button);tr.insertCell().textContent=r.value===null?'Нет данных':format.format(r.value);
-    const cell=tr.insertCell();if(r.url){const link=document.createElement('a');link.href=r.url;link.target='_blank';link.rel='noopener';link.textContent='Источник';cell.append(link);}else cell.textContent='—';
+    tr.insertCell().append(button);tr.insertCell().textContent=valueLabel(r);
+    const cell=tr.insertCell();
+    for(const url of r.urls){
+      let source;
+      try{source=new URL(url);}catch{continue;}
+      if(!['http:','https:'].includes(source.protocol))continue;
+      const link=document.createElement('a');link.href=source.href;link.target='_blank';link.rel='noopener noreferrer';
+      link.textContent=r.urls.length>1?'Источник '+(cell.childElementCount+1):'Источник';cell.append(link,document.createTextNode(' '));
+    }
+    if(!cell.childElementCount)cell.textContent=r.value===null?'—':'Источник не указан';
   });
 }
 async function init(){

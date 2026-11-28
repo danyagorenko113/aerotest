@@ -1,7 +1,7 @@
 """Local passenger traffic dashboard, Python 3.10+."""
 from atlas import atlas_data, NAMES
 from analytics import compare, catalogue
-from importer import initialize, import_records
+from importer import initialize, read_records, apply_records
 import argparse
 import csv
 import io
@@ -18,23 +18,36 @@ MONTHS = tuple(f"{m:02}" for m in range(1, 13))
 
 
 def load_database(source, destination, year):
-    with source.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter=";")
-        if reader.fieldnames != ["airport", *MONTHS, "total"]:
-            raise ValueError("Ожидается CSV airport;01;…;12;total")
-        rows = []
-        seen = set()
-        for row in reader:
-            name = row["airport"].strip()
-            values = [int(row[month]) for month in MONTHS]
-            if not name or name in seen or min(values) < 0 or sum(values) != int(row["total"]):
-                raise ValueError(f"Некорректная строка для аэропорта {name!r}")
-            rows.append((name, values))
-            seen.add(name)
-        if not rows:
-            raise ValueError("Файл не содержит наблюдений")
+    if not 1900 <= year <= 2100:
+        raise ValueError("Год должен быть в диапазоне 1900–2100")
+    try:
+        with source.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream, delimiter=";", strict=True)
+            if reader.fieldnames != ["airport", *MONTHS, "total"]:
+                raise ValueError("Ожидается CSV airport;01;…;12;total")
+            rows = []
+            seen = set()
+            for row in reader:
+                try:
+                    if None in row or any(value is None for value in row.values()):
+                        raise ValueError("Неверное число столбцов")
+                    name = row["airport"].strip()
+                    values = [int(row[month]) for month in MONTHS]
+                    total = int(row["total"])
+                    if (not name or name in seen or min(values) < 0 or
+                        sum(values) != total or total > 2**63 - 1):
+                        raise ValueError(f"Проверьте аэропорт, повтор, месяцы и итог: {name!r}")
+                    rows.append((name, values))
+                    seen.add(name)
+                except ValueError as exc:
+                    raise ValueError(f"Строка {reader.line_num}: некорректное наблюдение. {exc}") from exc
+            if not rows:
+                raise ValueError("Файл не содержит наблюдений")
+    except csv.Error as exc:
+        raise ValueError(f"Строка {reader.line_num}: неверный CSV. {exc}") from exc
     with closing(sqlite3.connect(destination)) as db, db:
         db.execute("PRAGMA foreign_keys = ON")
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS airport (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)""")
         db.execute("""CREATE TABLE IF NOT EXISTS traffic (
@@ -159,21 +172,30 @@ def main():
     args = parser.parse_args()
     if not 1900 <= args.year <= 2100:
         parser.error("Год должен быть в диапазоне 1900–2100")
-    if not DashboardHandler.database.exists():
-        load_database(ROOT / "data" / "rosaviatsiya_2020.csv", DashboardHandler.database, 2020)
-    with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
-        initialize(db, ROOT / "data" / "traffic.csv")
-    if args.import_csv:
-        with args.import_csv.open(encoding="utf-8-sig") as stream:
-            modern = "month_start" in stream.readline().split(";")
-        if modern:
-            with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                print(import_records(db, args.import_csv))
+    try:
+        if args.import_csv:
+            with args.import_csv.open(encoding="utf-8-sig", newline="") as stream:
+                header = next(csv.reader(stream, delimiter=";", strict=True), [])
+            if "month_start" in header:
+                records = read_records(args.import_csv)
+                if not DashboardHandler.database.exists():
+                    load_database(ROOT / "data" / "rosaviatsiya_2020.csv", DashboardHandler.database, 2020)
+                with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
+                    initialize(db, ROOT / "data" / "traffic.csv")
+                    message = apply_records(db, records)
+            else:
+                load_database(args.import_csv, DashboardHandler.database, args.year)
+                with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
+                    initialize(db, ROOT / "data" / "traffic.csv")
+                message = "Импорт завершён."
+            print(message)
             return
-        load_database(args.import_csv, DashboardHandler.database, args.year)
-        print("Импорт завершён.")
-        return
+        if not DashboardHandler.database.exists():
+            load_database(ROOT / "data" / "rosaviatsiya_2020.csv", DashboardHandler.database, 2020)
+        with closing(sqlite3.connect(DashboardHandler.database)) as db, db:
+            initialize(db, ROOT / "data" / "traffic.csv")
+    except (ValueError, OSError, csv.Error, sqlite3.Error) as error:
+        parser.error(f"Не удалось загрузить данные: {error}")
     with ThreadingHTTPServer(("127.0.0.1", args.port), DashboardHandler) as server:
         print(f"http://127.0.0.1:{args.port}", flush=True)
         server.serve_forever()
