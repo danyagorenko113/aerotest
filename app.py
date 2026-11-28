@@ -1,0 +1,148 @@
+"""Local passenger traffic dashboard, Python 3.10+."""
+import argparse
+import csv
+import io
+import json
+import sqlite3
+from contextlib import closing
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parent
+MONTHS = tuple(f"{m:02}" for m in range(1, 13))
+
+
+def load_database(source, destination, year):
+    with source.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream, delimiter=";")
+        if reader.fieldnames != ["airport", *MONTHS, "total"]:
+            raise ValueError("Ожидается CSV airport;01;…;12;total")
+        rows = []
+        seen = set()
+        for row in reader:
+            name = row["airport"].strip()
+            values = [int(row[month]) for month in MONTHS]
+            if not name or name in seen or min(values) < 0 or sum(values) != int(row["total"]):
+                raise ValueError(f"Некорректная строка для аэропорта {name!r}")
+            rows.append((name, values))
+            seen.add(name)
+        if not rows:
+            raise ValueError("Файл не содержит наблюдений")
+    with closing(sqlite3.connect(destination)) as db, db:
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("""CREATE TABLE IF NOT EXISTS airport (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS traffic (
+            airport_id INTEGER NOT NULL REFERENCES airport(id),
+            year INTEGER NOT NULL, month INTEGER NOT NULL CHECK(month BETWEEN 1 AND 12),
+            passengers INTEGER NOT NULL CHECK(passengers >= 0),
+            PRIMARY KEY (airport_id, year, month))""")
+        db.execute("DELETE FROM traffic WHERE year = ?", (year,))
+        for name, values in rows:
+            db.execute("INSERT OR IGNORE INTO airport(name) VALUES (?)", (name,))
+            airport_id = db.execute("SELECT id FROM airport WHERE name = ?", (name,)).fetchone()[0]
+            db.executemany("INSERT INTO traffic VALUES (?, ?, ?, ?)",
+                           [(airport_id, year, month, count) for month, count in enumerate(values, 1)])
+        db.execute("DELETE FROM airport WHERE NOT EXISTS (SELECT 1 FROM traffic WHERE airport_id = airport.id)")
+
+
+def report(db, year, start, end, airport):
+    if not 1 <= start <= end <= 12 or airport < 0:
+        raise ValueError("Выберите месяцы в порядке от начала к концу периода")
+    airports = [dict(id=i, name=n) for i, n in db.execute(
+        "SELECT DISTINCT a.id, a.name FROM airport a JOIN traffic t ON a.id=t.airport_id "
+        "WHERE t.year=? ORDER BY a.name", (year,))]
+    if not airports or (airport and all(a["id"] != airport for a in airports)):
+        raise ValueError("Аэропорт или год отсутствует в наборе")
+    base = "FROM traffic t JOIN airport a ON a.id=t.airport_id WHERE year=? AND month BETWEEN ? AND ?"
+    params = (year, start, end)
+    ranking = [dict(id=i, name=n, passengers=p) for i, n, p in db.execute(
+        "SELECT a.id, a.name, SUM(passengers) " + base +
+        " GROUP BY a.id ORDER BY SUM(passengers) DESC, a.name", params)]
+    series = [dict(month=m, passengers=p) for m, p in db.execute(
+        "SELECT month, SUM(passengers) " + base +
+        " AND (?=0 OR a.id=?) GROUP BY month ORDER BY month", (*params, airport, airport))]
+    first, last = series[0]["passengers"], series[-1]["passengers"]
+    return dict(airports=airports, ranking=ranking, series=series,
+                total=sum(point["passengers"] for point in series),
+                peak=max(series, key=lambda point: point["passengers"]),
+                change=(last / first - 1) * 100 if first and len(series) > 1 else None)
+
+
+def export(data, year, start, end, airport):
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";")
+    writer.writerow(["Аэропорт", "Год", "Месяц с", "Месяц по", "Пассажиры"])
+    for row in data["ranking"]:
+        if airport and row["id"] != airport:
+            continue
+        name = row["name"]
+        if name.lstrip().startswith(("=", "+", "-", "@")):
+            name = "'" + name
+        writer.writerow([name, year, start, end, row["passengers"]])
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+class DashboardHandler(SimpleHTTPRequestHandler):
+    database = ROOT / "traffic.sqlite3"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT / "static"), **kwargs)
+
+    def send_payload(self, status, data, content_type, download=False):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        if download:
+            self.send_header("Content-Disposition", 'attachment; filename="passenger-traffic.csv"')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def send_json(self, status, payload):
+        self.send_payload(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path not in {"/api/report", "/api/export", "/api/years"}:
+            return super().do_GET()
+        try:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("BEGIN")
+                if url.path == "/api/years":
+                    years = [year for (year,) in db.execute("SELECT DISTINCT year FROM traffic ORDER BY year DESC")]
+                    return self.send_json(HTTPStatus.OK, {"years": years})
+                args = parse_qs(url.query)
+                year, start, end, airport = [int(args.get(key, [default])[0])
+                                            for key, default in (("year", 2020), ("start", 1), ("end", 12), ("airport", 0))]
+                data = report(db, year, start, end, airport)
+            if url.path == "/api/export":
+                return self.send_payload(HTTPStatus.OK, export(data, year, start, end, airport),
+                                         "text/csv; charset=utf-8", download=True)
+            self.send_json(HTTPStatus.OK, data)
+        except ValueError as error:
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--import-csv", type=Path)
+    parser.add_argument("--year", type=int, default=2020)
+    args = parser.parse_args()
+    if not 1900 <= args.year <= 2100:
+        parser.error("Год должен быть в диапазоне 1900–2100")
+    if not DashboardHandler.database.exists():
+        load_database(ROOT / "data" / "rosaviatsiya_2020.csv", DashboardHandler.database, 2020)
+    if args.import_csv:
+        load_database(args.import_csv, DashboardHandler.database, args.year)
+        print("Импорт завершён.")
+        return
+    with ThreadingHTTPServer(("127.0.0.1", args.port), DashboardHandler) as server:
+        print(f"http://127.0.0.1:{args.port}", flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
