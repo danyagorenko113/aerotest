@@ -66,5 +66,6 @@ def compare(db, name, years, requested):
         ranking.sort(key=lambda r:(-r['totals'][1]['value'], r['name']))
         points = [[p[k] for k in keys] for p in pairs]
     return dict(mode=mode, options=options, months=months, basis=basis, points=points,
+                available=[sorted(p.values(), key=lambda item: (item['start'], item['end'])) for p in pairs],
                 ranking=ranking, selected=next((r for r in ranking if r['name']==name),None),
                 coverage=[[m for m in range(1,13) if (m,m) in p] for p in pairs])

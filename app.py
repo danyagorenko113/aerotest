@@ -1,4 +1,5 @@
 """Local passenger traffic dashboard, Python 3.10+."""
+from atlas import atlas_data, NAMES
 from analytics import compare, catalogue
 from importer import initialize, import_records
 import argparse
@@ -112,12 +113,14 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        if url.path not in {"/api/report", "/api/export", "/api/years", "/api/catalogue", "/api/compare"}:
+        if url.path not in {"/api/report", "/api/export", "/api/years", "/api/catalogue", "/api/atlas", "/api/compare"}:
             return super().do_GET()
         try:
             with closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("BEGIN")
                 args = parse_qs(url.query)
+                if url.path == "/api/atlas":
+                    return self.send_json(200, atlas_data(db))
                 if url.path == "/api/catalogue":
                     return self.send_json(200, catalogue(db))
                 if url.path == "/api/compare":
@@ -125,11 +128,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                     if len(years) != 2:
                         raise ValueError("Укажите два года")
                     result = compare(db, args.get("airport", [""])[0], years, args.get("mode", [""])[0])
+                    if args.get("sample") == ["20"]:
+                        result["ranking"] = [r for r in result["ranking"] if r["name"] in NAMES]
                     for key, filename in (("alternatives","source_comparison.csv"), ("milestones","dated_milestones.csv")):
                         with (ROOT / "data" / filename).open(encoding="utf-8-sig", newline="") as stream:
                             result[key] = [r for r in csv.DictReader(stream, delimiter=";")
-                                           if key == "milestones" or (r["airport"] == args["airport"][0]
-                                           and int(r["year"]) in years)]
+                                           if r["airport"] == args["airport"][0]
+                                           and int(r.get("year") or r["publication_date"][:4]) in years]
                     return self.send_json(200, result)
                 if url.path == "/api/years":
                     years = [year for (year,) in db.execute("SELECT DISTINCT year FROM traffic ORDER BY year DESC")]

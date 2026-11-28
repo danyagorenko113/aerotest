@@ -81,3 +81,20 @@ with tempfile.TemporaryDirectory() as folder, sqlite3.connect(':memory:') as db:
     else:
         raise AssertionError('Повреждённый CSV принят')
 print('Проверки межгодового сравнения и нового импорта пройдены.')
+
+from atlas import atlas_data
+
+with sqlite3.connect(':memory:') as db:
+    initialize(db, app.ROOT / 'data' / 'traffic.csv')
+    atlas = atlas_data(db)
+    assert atlas['years'] == [2020, 2021] and len(atlas['airports']) == 20
+    for airport in atlas['airports']:
+        for year in atlas['years']:
+            assert set(atlas['monthly'][airport['name']][year]) == set(range(1,13))
+        assert 0 <= airport['xy'][0] <= 1000 and 0 <= airport['xy'][1] <= 400
+    assert {r['code']:int(r['departures']) for r in atlas['flights']} == {'KJA':20120,'SGC':11317,'HTA':5830}
+    db.execute("DELETE FROM observation WHERE airport='Сургут' AND year=2021 AND start=2 AND end=2")
+    assert atlas_data(db)['years'] == [2020]
+    no_match = compare(db,'Улан-Удэ (Байкал)',[2025,2026],'')
+    assert not no_match['mode'] and all(no_match['available'])
+print('Проверки карты, помесячного покрытия и несопоставимых наблюдений пройдены.')

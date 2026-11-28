@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const months = 'янв фев мар апр май июн июл авг сен окт ноя дек'.split(' ');
 const colors = ['#3158c8','#087e77'];
 const num = new Intl.NumberFormat('ru', {maximumFractionDigits:1});
+let atlas, fullYears = true;
 let catalogue = {}, data, requestId = 0, expanded = false;
 const years = () => [+$('base').value,+$('target').value];
 const period = (s,e) => s===1 && e===12 ? 'Полный год' : s===e ? months[s-1] : months[s-1]+' – '+months[e-1];
@@ -24,7 +25,7 @@ function monthList(ms){
   return ms.length>1 && ms.at(-1)-ms[0]+1===ms.length ? period(ms[0],ms.at(-1)) : ms.map(m=>months[m-1]).join(', ');
 }
 function setYears(){
-  const available=catalogue[$('airport').value];
+  const available=fullYears ? atlas.years : catalogue[$('airport').value];
   const choices=available.length>1?available:[...new Set(Object.values(catalogue).flat())].sort();
   options('base',choices,available.at(-2)??available[0]);
   options('target',choices,available.length>1?available.at(-1):choices.find(y=>y!==available[0]));
@@ -95,7 +96,11 @@ function render(){
   for(const r of data.alternatives)entry('extra',r.year+' · '+period(+r.month_start,+r.month_end)+' · '+fmt({value:+r.passengers,precision:r.precision})+' · Альтернативная публикация. '+r.note,r.source_url);
   for(const r of data.milestones)entry('extra',r.airport+' · '+r.publication_date+' · С начала года достигнута отметка '+num.format(r.passengers_threshold)+' пасс.',r.source_url);
   $('notes').hidden=!$('extra').childElementCount;
-  if(!selected){$('status').textContent='У выбранных лет нет общего опубликованного периода. Выберите другую пару лет или аэропорт.';$('sources').textContent='Нет сопоставленных наблюдений.';return;}
+  $('unmatched').hidden=Boolean(selected);
+  if(!selected){
+    $('availableRows').replaceChildren();
+    for(const r of data.available.flat())entry('availableRows',r.year+' · '+period(r.start,r.end)+' · '+fmt(r)+' пасс.',r.url);
+    $('status').textContent='У выбранных лет нет общего опубликованного периода. Выберите другую пару лет или аэропорт.';$('sources').textContent='Ссылки на доступные публикации приведены выше.';return;}
   $('status').textContent='';
   const caption=data.mode==='months'?monthList(data.months):label(data.mode);
   document.querySelectorAll('.period').forEach(el=>el.textContent=caption);
@@ -111,13 +116,45 @@ function render(){
   const observations=new Map();
   for(const p of [...selected.totals,...data.points.flat()])if(p.year)observations.set([p.year,p.start,p.end].join('/'),p);
   for(const p of observations.values())entry('sources',p.year+' · '+period(p.start,p.end)+' · '+fmt(p)+' пасс. '+(p.note||''),p.url);
+  $('formula').replaceChildren();
+  selected.totals.forEach((p,i)=>{
+    entry('formula',ys[i]+' · '+caption+' · '+fmt(p)+' пасс.',p.url);
+    if(!p.year)for(const item of data.points[i])entry('formula',period(item.start,item.end)+' · '+fmt(item),item.url);
+  });
+  const [left,right]=selected.totals;
+  if(selected.diff===null)entry('formula','Одна из публикаций задаёт нижнюю границу. Точное изменение определить нельзя.');
+  else {
+    entry('formula',num.format(right.value)+' − '+num.format(left.value)+' = '+change(selected,false));
+    entry('formula',left.value ? num.format(selected.diff)+' / '+num.format(left.value)+' × 100 = '+change(selected,true) : 'Процент не определён при нулевой базе.');
+  }
+  const comparable=data.mode==='months' ? data.points[0].map((p,i)=>[p,data.points[1][i]]).filter(pair=>pair.every(p=>!p.precision.includes('более'))) : [];
+  $('insight').hidden=comparable.length<2;
+  if(comparable.length>=2){
+    const [a,b]=comparable.reduce((best,next)=>Math.abs(next[1].value-next[0].value)>Math.abs(best[1].value-best[0].value)?next:best);
+    $('insight').textContent='Наибольшее изменение среди месяцев с числовой оценкой: '+months[a.start-1]+' · '+change({totals:[a,b],diff:b.value-a.value},false);
+  }
+  $('monthlyDetail').hidden=data.mode!=='months';
+  $('monthlyRows').replaceChildren();
+  if(data.mode==='months'){
+    ys.forEach((year,i)=>{$('my'+i).textContent=year;});
+    months.forEach((name,i)=>{
+      const row=$('monthlyRows').insertRow();row.insertCell().textContent=name;
+      const pair=data.available.map(items=>items.find(p=>p.start===i+1 && p.end===i+1));
+      for(const p of pair)row.insertCell().textContent=p?fmt(p):'Нет данных';
+      let diff='—';
+      if(pair.every(p=>p && !p.precision.includes('более'))){
+        diff=change({totals:pair,diff:pair[1].value-pair[0].value},false);
+      }
+      row.insertCell().textContent=diff;
+    });
+  }
   chart();ranking();
 }
 async function refresh(mode=''){
   const id=++requestId,[base,target]=years();$('results').hidden=true;$('download').disabled=true;$('status').textContent='Загрузка…';
-  data=null;$('sources').replaceChildren();$('extra').replaceChildren();$('coverage').textContent='';$('notes').hidden=true;
+  data=null;$('unmatched').hidden=true;$('sources').replaceChildren();$('extra').replaceChildren();$('coverage').textContent='';$('notes').hidden=true;
   try{
-    const res=await fetch('/api/compare?'+new URLSearchParams({airport:$('airport').value,base,target,mode}));
+    const res=await fetch('/api/compare?'+new URLSearchParams({airport:$('airport').value,base,target,mode,sample:20}));
     const json=await res.json();if(id!==requestId)return;if(!res.ok)throw Error(json.error);data=json;expanded=false;render();
   }catch(e){if(id===requestId)$('status').textContent=e.message;}
 }
@@ -132,7 +169,20 @@ function reset(){
   $('airport').value=Object.keys(catalogue).find(k=>k.startsWith('Владивосток'))??Object.keys(catalogue)[0];$('search').value='';setYears();refresh();
 }
 async function init(){
-  try{const res=await fetch('/api/catalogue');if(!res.ok)throw Error('Ошибка загрузки справочника');catalogue=await res.json();options('airport',Object.keys(catalogue));reset();}catch(e){$('status').textContent=e.message;return;}
+  try{
+    const responses=await Promise.all(['/api/catalogue','/api/atlas'].map(path=>fetch(path)));
+    if(responses.some(r=>!r.ok))throw Error('Ошибка загрузки справочника');
+    [catalogue,atlas]=await Promise.all(responses.map(r=>r.json()));
+    options('airport',atlas.airports.map(a=>a.name).sort((a,b)=>a.localeCompare(b,'ru')));
+    function scope(full){
+      fullYears=full;
+      $('full').setAttribute('aria-pressed',String(full));$('archive').setAttribute('aria-pressed',String(!full));
+      $('sampleInfo').textContent=full?'Все 12 месяцев у каждого из 20 аэропортов · '+atlas.years.join(', '):'Та же выборка · доступные месяцы и итоги за 2020–2026 годы';
+      setYears();refresh();
+    }
+    $('full').onclick=()=>scope(true);$('archive').onclick=()=>scope(false);
+    $('airport').value=atlas.airports.find(a=>a.code==='VVO').name;scope(true);
+  }catch(e){$('status').textContent=e.message;return;}
   $('airport').onchange=()=>{setYears();refresh();};
   for(const id of ['base','target'])$(id).onchange=()=>{if(years()[0]===years()[1]){const other=$(id==='base'?'target':'base');other.value=[...other.options].find(o=>o.value!==$(id).value).value;}refresh();};
   $('mode').onchange=()=>refresh($('mode').value);$('reset').onclick=reset;$('search').oninput=()=>{if(data?.selected)ranking();};$('more').onclick=()=>{expanded=!expanded;ranking();};$('download').onclick=download;
